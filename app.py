@@ -96,13 +96,22 @@ if page == "智能诊断":
             st.caption(f"M{i}　{title}")
             st.subheader(labels[z[0]])
             st.progress(float(g[0]))
-            st.caption(f"规则权重 {g[0]:.1%}　·　最高分 {s.max():.3f}")
+            st.caption(f"规则权重 {g[0]:.1%}　·　所选等级得分 {s[0,z[0]]:.3f}")
+            if not ai and i != 4 and not r["fallback"]:
+                st.caption(f"严重分级系数 {3 ** (2 * r['p'][2] - 1):.2f}")
     if ai:
         reason = ["温差与转速", "低功率", "高功率", "过载比"][idx[0]]
     else:
-        names = [
-            ch + v for ch in channels for v in ["均值", "标准差", "分段差", "极差"]
-        ]
+        feature_names = (
+            HYDRAULIC_FEATURES
+            if m.get("feature_mode")
+            else ("均值", "标准差", "分段差", "极差")
+        )
+        names = [ch + v for ch in channels for v in feature_names]
+        if m.get("feature_mode") == "phase":
+            names.extend(HYDRAULIC_PHASE_FEATURES)
+        if m.get("feature_mode") == "windows":
+            names.extend(f"FS1 第 {i} 个 10 秒段均值" for i in range(1, 7))
         reason = " 且 ".join(
             names[h] + (" > " if sign > 0 else " ≤ ") + f"{cut:.3f}"
             for h, cut, sign in m["paths"][idx[0]][1]
@@ -113,7 +122,7 @@ if page == "智能诊断":
     )
     st.dataframe(
         pd.DataFrame(
-            [e[0, 2 : c + 2], e[0, c + 2 :]],
+            [e[0, 2 : c + 2], e[0, c + 2 : 2 * c + 2]],
             columns=labels,
             index=["贝叶斯", "模糊证据"],
         ),
@@ -163,14 +172,14 @@ else:
     method = b.selectbox("门控方法", ["M8", "M7", "M6", "M5", "M4"])
     seed = d.selectbox("搜索种子", [42, 43, 44])
     r = json.loads((O / f"{task}{fold}.json").read_text())[f"{method}_{seed}"]
-    st.write(
-        "**最优组合**　"
-        + "　 /　".join(
-            f"{n} = {v:.4f}"
-            for n, v, use in zip(["α", "w", "τ"], r["p"], [True, method != "M4", ai])
-            if use
-        )
-    )
+    parameters = [("α", r["p"][0])]
+    if method != "M4":
+        parameters.append(("w", r["p"][1]))
+    if ai:
+        parameters.append(("τ", r["p"][2]))
+    elif method != "M4":
+        parameters.append(("严重分级系数", 3 ** (2 * r["p"][2] - 1)))
+    st.write("**最优组合**　" + "　 /　".join(f"{n} = {v:.4f}" for n, v in parameters))
     h = pd.DataFrame(
         r["history"], columns=["验证得分", "约束违反量"], index=range(1, 11)
     )

@@ -1,7 +1,11 @@
 from core import *
-from sklearn.model_selection import StratifiedKFold, LeaveOneGroupOut
+from sklearn.model_selection import (
+    StratifiedKFold,
+    LeaveOneGroupOut,
+    StratifiedGroupKFold,
+)
 from numba import njit
-import json, joblib, sys, time
+import json, joblib, time
 
 
 @njit(cache=True)
@@ -10,6 +14,7 @@ def evaluate(e, y, groups, method, p, c):
     cm = np.zeros((10, c, c))
     for i in range(len(y)):
         d = e[i, 0]
+        rule = int(e[i, 1])
         g = 1.0 if d > 0 else 0.0
         if method == 5:
             g = 1 / (1 + np.exp(-d / w))
@@ -17,15 +22,20 @@ def evaluate(e, y, groups, method, p, c):
             g = max(0.0, min(1.0, 0.5 + 0.5 * d / w))
         best = -1.0
         k = 0
+        mild = 0.0
         for j in range(c):
-            s = (1 - g) * (a * e[i, 2 + j] + (1 - a) * e[i, 2 + c + j]) + g * (
-                j == e[i, 1]
-            )
+            auxiliary = a * e[i, 2 + j] + (1 - a) * e[i, 2 + c + j]
+            s = (1 - g) * auxiliary + g * (j == rule)
+            if j == 1:
+                mild = s
             if c == 2:
                 if j == 1:
                     k = int(s >= t)
             elif s > best:
                 k, best = j, s
+        if c == 3 and method >= 5 and k > 0:
+            near_boundary = max(0.0, 1 - abs(e[i, 9] - e[i, 10]) / w)
+            k = 2 if s * 3 ** ((2 * t - 1) * near_boundary) > mild else 1
         cm[groups[i], y[i], k] += 1
     out = np.empty((10, 3))
     for i in range(10):
@@ -49,13 +59,15 @@ def stats(data, method, p, c):
 H = np.array([0.5, 0.25, 0.5])
 
 
-def search(data, method, c, seed, lim):
+def search(data, method, c, seed, lim, tune_severity=True):
     start = time.time()
     rng = np.random.default_rng(seed)
     low = np.array([0, 0.02, 0.1])
     high = np.array([1.0, 1.0, 0.9])
-    if c == 3:
+    if c == 3 and (not tune_severity or method == 4):
         low[2] = high[2] = 0.5
+    elif c == 3:
+        low[2], high[2] = 0.0, 1.0
     if method == 4:
         low[1] = high[1] = 0.25
     pop = [H.copy()] + list(rng.uniform(low, high, (19, 3)))
@@ -107,17 +119,21 @@ def search(data, method, c, seed, lim):
     )
 
 
-def split(task, y, t, inner=False):
+def split(task, y, t, inner=False, blocks=None):
     if task == "AI":
         return StratifiedKFold(3 if inner else 5, shuffle=True, random_state=42).split(
             t, y
         )
+    if inner and blocks is not None:
+        return StratifiedGroupKFold(3, shuffle=True, random_state=42).split(
+            t, y, blocks
+        )
     return LeaveOneGroupOut().split(t, y, t)
 
 
-def batch(x, t, y, i, j, reps, seed):
+def batch(x, t, y, i, j, reps, seed, mode="windows"):
     assert not np.intersect1d(i, j).size and set(y[i]) == set(y[j]) == set(y)
-    m = fit(x[i], t[i], y[i])
+    m = fit(x[i], t[i], y[i], mode)
     xx = x[j]
     batch = []
     for l in LEVELS:
@@ -129,15 +145,24 @@ def batch(x, t, y, i, j, reps, seed):
     return m, batch
 
 
-def run(task):
-    x, t, y, _ = load(task)
+def run(
+    task, mode="windows", tune_severity=True, output=O, test_seed=500, group_inner=True
+):
+    output.mkdir(parents=True, exist_ok=True)
+    x, t, y, profile = load(task)
+    if task == "HY" and group_inner:
+        # Different levels of the controlled faults can persist for many adjacent cycles.
+        groups = np.r_[0, np.cumsum(np.any(np.diff(profile[:, :4], axis=0), axis=1))]
+    else:
+        groups = None
     c = len(set(y))
     print(task, x.shape, np.bincount(y), flush=True)
     for fold, (tr, te) in enumerate(split(task, y, t)):
         tag = task + str(fold)
         chunks = []
-        for z, (u, v) in enumerate(split(task, y[tr], t[tr], True)):
-            m, blocks = batch(x, t, y, tr[u], tr[v], 3, 100 + z * 10)
+        inner_groups = groups[tr] if groups is not None else None
+        for z, (u, v) in enumerate(split(task, y[tr], t[tr], True, inner_groups)):
+            m, blocks = batch(x, t, y, tr[u], tr[v], 3, 100 + z * 10, mode)
             for g, (_, _, e) in enumerate(blocks):
                 chunks.append((e, y[tr[v]], np.full(len(v), g)))
         data = tuple(np.ascontiguousarray(np.concatenate(q)) for q in zip(*chunks))
@@ -145,10 +170,12 @@ def run(task):
         records = {}
         for method in range(4, 9):
             for seed in (42, 43, 44):
-                records[f"M{method}_{seed}"] = search(data, method, c, seed, lim)
-        model, blocks = batch(x, t, y, tr, te, 5, 500)
-        joblib.dump((model, te), O / (tag + ".joblib"))
-        (O / (tag + ".json")).write_text(json.dumps(records))
+                records[f"M{method}_{seed}"] = search(
+                    data, method, c, seed, lim, tune_severity
+                )
+        model, blocks = batch(x, t, y, tr, te, 5, test_seed, mode)
+        joblib.dump((model, te), output / (tag + ".joblib"))
+        (output / (tag + ".json")).write_text(json.dumps(records))
         rows = []
         for l, s, e in blocks:
             for seed in (42, 43, 44):
@@ -166,7 +193,7 @@ def run(task):
                         e, key, rec.get("p", H), model.get("majority", 0)
                     )[0]
                 rows.append(tab)
-        pd.concat(rows).to_csv(O / (tag + ".csv.gz"), index=False)
+        pd.concat(rows).to_csv(output / (tag + ".csv.gz"), index=False)
         print(
             tag,
             "coverage",
@@ -178,5 +205,28 @@ def run(task):
 
 
 if __name__ == "__main__":
-    for task in sys.argv[1:] or ["AI", "HY"]:
-        run(task)
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("tasks", nargs="*")
+    parser.add_argument(
+        "--hydraulic-features",
+        choices=["raw", "smooth", "phase", "windows"],
+        default="windows",
+    )
+    parser.add_argument("--fixed-severity", action="store_true")
+    parser.add_argument("--leave-cooler-inner", action="store_true")
+    parser.add_argument("--output", type=Path, default=O)
+    parser.add_argument("--test-seed", type=int, default=500)
+    options = parser.parse_args()
+    for task in options.tasks or ["AI", "HY"]:
+        if task not in {"AI", "HY"}:
+            parser.error(f"Unknown task: {task}")
+        run(
+            task,
+            options.hydraulic_features,
+            not options.fixed_severity,
+            options.output,
+            options.test_seed,
+            not options.leave_cooler_inner,
+        )

@@ -14,6 +14,8 @@ D = ROOT / "data"
 O = ROOT / "results"
 LEVELS = [0, 1, 3, 5]
 channels = ["FS1", "PS1", "EPS1"]
+HYDRAULIC_FEATURES = ("均值", "标准差", "分段差", "P95−P05")
+HYDRAULIC_PHASE_FEATURES = ("高压段流量", "低压段流量", "低压减高压流量")
 
 
 def load(task):
@@ -50,25 +52,57 @@ def signal(x, t, level, seed, sd):
     )
 
 
-def derive(x, t):
+def derive(x, t, mode="windows"):
     if x.shape[1] == 5:
         return features(pd.DataFrame(x, columns=NUMERIC_COLUMNS).assign(Type=t))
-    return np.column_stack(
+    # Aggregate each native sampling rate into the same 60 one-second windows.
+    traces = (
+        [a.reshape(len(a), 60, -1).mean(2) for a in parts(x)]
+        if mode != "raw"
+        else parts(x)
+    )
+    statistics = np.column_stack(
         [
             v
-            for a in parts(x)
+            for a in traces
             for v in (
                 a.mean(1),
                 a.std(1),
                 a[:, : a.shape[1] // 3].mean(1) - a[:, -a.shape[1] // 3 :].mean(1),
-                np.ptp(a, axis=1),
+                (
+                    np.diff(np.percentile(a, [5, 95], axis=1), axis=0)[0]
+                    if mode != "raw"
+                    else np.ptp(a, axis=1)
+                ),
             )
         ]
     ).astype(float)
+    if mode == "windows":
+        flow_blocks = traces[0].reshape(len(x), 6, 10).mean(2)
+        return np.column_stack((statistics, flow_blocks))
+    if mode != "phase":
+        return statistics
+    flow, pressure, _ = traces
+    # Rank pressure within each cycle, independent of its absolute pressure offset.
+    pressure_order = np.argsort(pressure, axis=1, kind="stable")
+    flow_at_low_pressure = np.take_along_axis(
+        flow, pressure_order[:, :12], axis=1
+    ).mean(1)
+    flow_at_high_pressure = np.take_along_axis(
+        flow, pressure_order[:, -12:], axis=1
+    ).mean(1)
+    return np.column_stack(
+        (
+            statistics,
+            flow_at_high_pressure,
+            flow_at_low_pressure,
+            flow_at_low_pressure - flow_at_high_pressure,
+        )
+    )
 
 
-def fit(x, t, y):
-    a = derive(x, t)
+def fit(x, t, y, mode="windows"):
+    a = derive(x, t, mode)
     if x.shape[1] == 5:
         return dict(
             sd=x.std(0), scale=a.iloc[:, 1:].std().values, b=DiscreteBayes().fit(a, y)
@@ -96,6 +130,7 @@ def fit(x, t, y):
     visit(0, [])
     assert paths
     return dict(
+        feature_mode=mode,
         sd=sd,
         scale=a.std(0).clip(1e-7),
         b=GaussianNB().fit(a, y),
@@ -108,7 +143,8 @@ def fit(x, t, y):
 
 
 def evidence(m, x, t, upper=9000):
-    a = derive(x, t)
+    mode = m.get("feature_mode", "smooth" if m.get("robust", False) else "raw")
+    a = derive(x, t, mode=mode)
     if x.shape[1] == 5:
         temp, speed, power, stress, _ = m["scale"]
         distances = np.column_stack(
@@ -142,36 +178,59 @@ def evidence(m, x, t, upper=9000):
         ]
     )
     idx = dist.argmax(1)
+    classes = np.array([c for c, path in m["paths"]])
+    by_class = np.column_stack(
+        [
+            (
+                dist[:, classes == c].max(1)
+                if np.any(classes == c)
+                else np.full(len(a), -1e6)
+            )
+            for c in range(3)
+        ]
+    )
     return (
         np.column_stack(
-            [
-                dist.max(1),
-                np.array([c for c, path in m["paths"]])[idx],
-                m["b"].predict_proba(a),
-                f,
-            ]
+            [dist.max(1), classes[idx], m["b"].predict_proba(a), f, by_class]
         ),
         idx,
     )
 
 
 def predict(e, method, p, majority=0):
-    c = (e.shape[1] - 2) // 2
+    c = 2 if e.shape[1] == 6 else 3
     d = e[:, 0]
     k = e[:, 1].astype(int)
     b = e[:, 2 : 2 + c]
-    f = e[:, 2 + c :]
+    f = e[:, 2 + c : 2 + 2 * c]
     alpha, w, tau = p
     g = (d > 0).astype(float)
     if method == 5:
         g = 1 / (1 + np.exp(np.clip(-d / w, -50, 50)))
     if method >= 6:
         g = np.clip(0.5 + 0.5 * d / w, 0, 1)
-    score = (1 - g[:, None]) * (alpha * b + (1 - alpha) * f) + g[:, None] * np.eye(c)[k]
+    auxiliary = alpha * b + (1 - alpha) * f
+    score = (1 - g[:, None]) * auxiliary + g[:, None] * np.eye(c)[k]
     if method == 1:
         score = np.eye(c)[np.where(d > 0, k, majority)]
     if method == 2:
         score = b
     if method == 3:
         score = f
-    return ((score[:, 1] >= tau).astype(int) if c == 2 else score.argmax(1)), g, score
+    if c == 2:
+        return (score[:, 1] >= tau).astype(int), g, score
+    label = score.argmax(1)
+    if method >= 5:
+        # Only reconsider leakage severity where the two rule margins are close.
+        # Preserve the original no-leak decision and total leakage score.
+        near_boundary = np.clip(1 - np.abs(e[:, 9] - e[:, 10]) / w, 0, 1)
+        weight = 3 ** ((2 * tau - 1) * near_boundary)
+        total = score[:, 1] + score[:, 2]
+        severe = score[:, 2] * weight
+        adjust = label > 0
+        score[adjust, 2] = (
+            total[adjust] * severe[adjust] / (score[adjust, 1] + severe[adjust])
+        )
+        score[adjust, 1] = total[adjust] - score[adjust, 2]
+        label[adjust] = 1 + (score[adjust, 2] > score[adjust, 1])
+    return label, g, score
