@@ -8,7 +8,7 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from core import O, evidence, load, predict, signal
+from core import O, evidence, load, predict, predict_saved, signal
 from report import metrics
 from run import H
 
@@ -28,9 +28,7 @@ def replay(directory, label, seeds):
                         prediction = predict(scores, 8, H)[0]
                     else:
                         config = records[f"M{method}_{search_seed}"]
-                        prediction = predict(
-                            scores, 4 if config["fallback"] else method, config["p"]
-                        )[0]
+                        prediction = predict_saved(scores, method, config)[0]
                     values = metrics(y[test], prediction, 3)
                     severe_precision = np.sum((y[test] == 2) & (prediction == 2)) / max(
                         1, np.sum(prediction == 2)

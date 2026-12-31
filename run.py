@@ -1,11 +1,21 @@
-from core import *
+"""嵌套交叉验证、风险约束选参和留出集预测。"""
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import joblib
+import numpy as np
+import pandas as pd
+from numba import njit
 from sklearn.model_selection import (
     StratifiedKFold,
     LeaveOneGroupOut,
     StratifiedGroupKFold,
 )
-from numba import njit
-import json, joblib, time
+
+from core import LEVELS, O, evidence, fit, load, predict, predict_saved, signal
 
 
 @njit(cache=True)
@@ -51,6 +61,7 @@ def evaluate(e, y, groups, method, p, c):
 
 
 def stats(data, method, p, c):
+    # Clean data have one repeat, each of the three noisy levels has three.
     h = evaluate(*data, method, p, c)
     avg = (h[0] + h[1:].reshape(3, 3, 3).mean(1).sum(0)) / 4
     return avg[0], np.r_[avg[1:], h[-3:, 1:].mean(0)]
@@ -93,10 +104,10 @@ def search(data, method, c, seed, lim, tune_severity=True):
                     pool[rng.integers(0, min(40, len(pool)), 3).min()][2]
                     for _ in range(2)
                 ]
-                l = rng.random(3)
+                mix = rng.random(3)
                 p = np.clip(
-                    u * l
-                    + v * (1 - l)
+                    u * mix
+                    + v * (1 - mix)
                     + (rng.random(3) < 0.35) * rng.normal(0, 0.14, 3) * (high - low),
                     low,
                     high,
@@ -136,12 +147,12 @@ def batch(x, t, y, i, j, reps, seed, mode="windows"):
     m = fit(x[i], t[i], y[i], mode)
     xx = x[j]
     batch = []
-    for l in LEVELS:
-        for s in range(reps if l else 1):
-            a = signal(xx, t[j], l, seed + s, m["sd"])
+    for level in LEVELS:
+        for s in range(reps if level else 1):
+            a = signal(xx, t[j], level, seed + s, m["sd"])
             e, _ = evidence(m, a, t[j])
             assert np.isfinite(e).all()
-            batch.append((l, seed + s, e))
+            batch.append((level, seed + s, e))
     return m, batch
 
 
@@ -177,21 +188,29 @@ def run(
         joblib.dump((model, te), output / (tag + ".joblib"))
         (output / (tag + ".json")).write_text(json.dumps(records))
         rows = []
-        for l, s, e in blocks:
+        for level, s, e in blocks:
             for seed in (42, 43, 44):
                 tab = pd.DataFrame(
                     dict(
-                        task=task, fold=fold, row=te, noise=l, rep=s, seed=seed, y=y[te]
+                        task=task,
+                        fold=fold,
+                        row=te,
+                        noise=level,
+                        rep=s,
+                        seed=seed,
+                        y=y[te],
                     )
                 )
                 for method in range(9):
-                    rec = records.get(f"M{method}_{seed}", {})
-                    key = method if method else 4
-                    if rec.get("fallback"):
-                        key = 4
-                    tab["M" + str(method)] = predict(
-                        e, key, rec.get("p", H), model.get("majority", 0)
-                    )[0]
+                    if method >= 4:
+                        record = records[f"M{method}_{seed}"]
+                        labels, _, _ = predict_saved(e, method, record)
+                    else:
+                        # M0 uses the fixed hard gate. M1–M3 are untuned baselines.
+                        labels, _, _ = predict(
+                            e, method or 4, H, model.get("majority", 0)
+                        )
+                    tab[f"M{method}"] = labels
                 rows.append(tab)
         pd.concat(rows).to_csv(output / (tag + ".csv.gz"), index=False)
         print(
@@ -205,8 +224,6 @@ def run(
 
 
 if __name__ == "__main__":
-    import argparse
-
     parser = argparse.ArgumentParser()
     parser.add_argument("tasks", nargs="*")
     parser.add_argument(

@@ -27,15 +27,17 @@ def load(task):
             a["Machine failure"].values,
             None,
         )
-    z = zipfile.ZipFile(D / "h.zip")
-    p = np.loadtxt(z.open("profile.txt"), dtype=int)
-    assert p.shape == (2205, 5)
-    if not (D / "raw.npy").exists():
-        a = np.hstack(
-            [np.loadtxt(z.open(q + ".txt"), dtype=np.float32) for q in channels]
-        )
-        assert a.shape == (2205, 12600) and np.isfinite(a).all()
-        np.save(D / "raw.npy", a)
+    if task != "HY":
+        raise ValueError(f"Unknown task: {task}")
+    with zipfile.ZipFile(D / "h.zip") as z:
+        p = np.loadtxt(z.open("profile.txt"), dtype=int)
+        assert p.shape == (2205, 5)
+        if not (D / "raw.npy").exists():
+            a = np.hstack(
+                [np.loadtxt(z.open(q + ".txt"), dtype=np.float32) for q in channels]
+            )
+            assert a.shape == (2205, 12600) and np.isfinite(a).all()
+            np.save(D / "raw.npy", a)
     return np.load(D / "raw.npy", mmap_mode="r"), p[:, 0], p[:, 2], p
 
 
@@ -234,3 +236,8 @@ def predict(e, method, p, majority=0):
         score[adjust, 1] = total[adjust] - score[adjust, 2]
         label[adjust] = 1 + (score[adjust, 2] > score[adjust, 1])
     return label, g, score
+
+
+def predict_saved(e, raw_id, record):
+    """按搜索记录回放。不可行的候选在搜索时已写入固定参照参数。"""
+    return predict(e, 4 if record["fallback"] else raw_id, record["p"])

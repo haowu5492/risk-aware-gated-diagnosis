@@ -5,3 +5,7 @@ baseline/
 __pycache__/
 pip*
 *.joblib
+.venv/
+.streamlit/secrets.toml
+.pytest_cache/
+.ruff_cache/

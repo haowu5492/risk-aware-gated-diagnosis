@@ -1,0 +1,29 @@
+.block-container{padding:2.6rem 3rem 1rem;max-width:1500px}
+[data-testid="stSidebar"] .block-container{padding:1rem}
+[data-testid="stSidebarUserContent"]{padding-top:2rem}
+[data-testid="stVerticalBlock"]{gap:0.72rem}
+[data-testid="stHeader"]{background:transparent;height:2.3rem}
+[data-testid="stToolbar"],#MainMenu,footer{visibility:hidden}
+[data-testid="stSidebar"]{background:#f1f5f8}
+[data-testid="stAppViewContainer"]{background:#fcfdfe;color:#182e45}
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p{color:#29455b}
+[data-testid="stCaptionContainer"] p{color:#536779}
+h2,h3{letter-spacing:0;color:#152f45}
+h3{padding-top:0}
+div[data-testid="stHorizontalBlock"]{gap:1rem}
+.brand{font-size:22px;font-weight:700;border-left:5px solid #008578;padding-left:12px}
+.panel{background:white;border:1px solid #d6e0e7;margin-bottom:12px;
+ padding:16px 19px;border-radius:10px;line-height:1.5}
+.panel b{font-size:17px}
+.panel .result{font-size:29px;font-weight:bold;margin:9px 0 4px}
+.panel .weight{background:#ebf0f4;height:7px;margin:10px 0;border-radius:6px}
+.weight div{height:100%;border-radius:6px}
+.panel small{color:#4c6272;font-size:14px}
+.info{margin-bottom:12px;background:#e7f5f1;padding:12px 16px;color:#075e59;font-weight:500;border-radius:7px}
+table.metrics{margin-bottom:10px;width:100%;font-variant-numeric:tabular-nums;font-size:16px}
+table.metrics td,table.metrics th{border:none;border-bottom:1px solid #dce5eb;
+ text-align:right;padding:8px 8px;white-space:nowrap}
+table.metrics th{background:#eaf0f5;color:#3f576b;font-weight:500;font-size:14px}
+table.metrics td:first-child,table.metrics th:first-child{text-align:left}
+table.metrics tr.best{background:#e4f5f0;color:#00695e;font-weight:700}
+@media(max-width:850px){.block-container{padding:3rem 1rem 1rem}.metrics{font-size:14px!important}}
